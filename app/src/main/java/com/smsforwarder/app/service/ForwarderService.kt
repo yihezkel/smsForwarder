@@ -28,7 +28,16 @@ class ForwarderService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIF_ID, buildNotification())
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (t: Throwable) {
+            // Android 12+ can throw ForegroundServiceStartNotAllowedException here
+            // if we were started from a disallowed background context. Log and stop;
+            // we'll be restarted later via BootReceiver / WorkManager / app open.
+            com.smsforwarder.app.util.CrashLog.write(this, "ForwarderService.startForeground", t)
+            stopSelf()
+            return
+        }
         loop = lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
                 runCatching {
@@ -75,8 +84,11 @@ class ForwarderService : LifecycleService() {
     override fun onDestroy() {
         loop?.cancel()
         super.onDestroy()
-        // Try to ensure service comes back
-        ServiceController.start(this)
+        // NOTE: We deliberately do NOT call ServiceController.start(this) here.
+        // On Android 12+ that would throw ForegroundServiceStartNotAllowedException
+        // when the system killed us due to background restrictions. The 15-minute
+        // periodic HealthCheckWorker will bring the service back from a foreground
+        // context (worker), and BootReceiver covers the boot case.
     }
 
     private fun buildNotification(): Notification {
@@ -99,12 +111,24 @@ class ForwarderService : LifecycleService() {
 }
 
 object ServiceController {
+    /**
+     * Best-effort foreground service start. Swallows
+     * ForegroundServiceStartNotAllowedException (Android 12+) so callers don't
+     * crash when invoked from a non-allowed context. The service is START_STICKY
+     * and will be restarted via BootReceiver / next time the app is opened.
+     */
     fun start(ctx: Context) {
         val i = Intent(ctx, ForwarderService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(i)
-        } else {
-            ctx.startService(i)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(i)
+            } else {
+                ctx.startService(i)
+            }
+        } catch (t: Throwable) {
+            // Most common: ForegroundServiceStartNotAllowedException on Android 12+
+            // when called from a background context. Log and move on.
+            com.smsforwarder.app.util.CrashLog.write(ctx, "ServiceController.start", t)
         }
     }
 }

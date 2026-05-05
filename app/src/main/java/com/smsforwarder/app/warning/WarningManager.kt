@@ -24,21 +24,39 @@ object WarningManager {
     private const val K_AMISS_SINCE = "amiss_since"
     private const val K_LAST_PLAYED = "last_played"
 
+    /** Suppress all warnings for this long after the app is installed, so the user has
+     *  time to walk through Setup + Settings before getting alarmed at. */
+    private const val INSTALL_GRACE_MS = 5L * 60 * 1000
+
+    private fun inInstallGracePeriod(ctx: Context): Boolean = try {
+        val firstInstall = ctx.packageManager
+            .getPackageInfo(ctx.packageName, 0).firstInstallTime
+        System.currentTimeMillis() - firstInstall < INSTALL_GRACE_MS
+    } catch (_: Throwable) { false }
+
     fun update(ctx: Context, ok: Boolean) {
-        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        if (ok) {
-            sp.edit { remove(K_AMISS_SINCE); remove(K_LAST_PLAYED) }
-            cancelAlarm(ctx)
-            return
-        }
-        val since = sp.getLong(K_AMISS_SINCE, 0L)
-        if (since == 0L) {
-            sp.edit { putLong(K_AMISS_SINCE, now) }
-            scheduleNext(ctx, delayMs = 0L) // play immediately
-        } else {
-            // ensure alarm is scheduled
-            scheduleNext(ctx, delayMs = nextDelay(sp, now, intervalMs(ctx)))
+        try {
+            val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            // During the post-install grace period, never warn — the user is mid-setup.
+            if (!ok && inInstallGracePeriod(ctx)) {
+                cancelAlarm(ctx)
+                return
+            }
+            if (ok) {
+                sp.edit { remove(K_AMISS_SINCE); remove(K_LAST_PLAYED) }
+                cancelAlarm(ctx)
+                return
+            }
+            val since = sp.getLong(K_AMISS_SINCE, 0L)
+            if (since == 0L) {
+                sp.edit { putLong(K_AMISS_SINCE, now) }
+                scheduleNext(ctx, delayMs = 0L)
+            } else {
+                scheduleNext(ctx, delayMs = nextDelay(sp, now, intervalMs(ctx)))
+            }
+        } catch (t: Throwable) {
+            com.smsforwarder.app.util.CrashLog.write(ctx, "WarningManager.update", t)
         }
     }
 
@@ -56,19 +74,24 @@ object WarningManager {
     }
 
     fun playWarning(ctx: Context) {
-        val app = ctx.applicationContext as SmsForwarderApp
-        val s = kotlinx.coroutines.runBlocking { app.settings.current() }
-        if (s.warnIntervalMinutes <= 0) { cancelAlarm(ctx); return }
-        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val since = sp.getLong(K_AMISS_SINCE, 0L)
-        if (since == 0L) return
-        val hoursAmiss = ((System.currentTimeMillis() - since) / (60 * 60_000L)).toInt()
-        val volume = volumeForHour(hoursAmiss)
-        if (s.warnSound) beep(ctx, volume)
-        if (s.warnFlashlight) flash(ctx)
-        if (s.warnFullscreen) showNotificationAndScreen(ctx)
-        sp.edit { putLong(K_LAST_PLAYED, System.currentTimeMillis()) }
-        scheduleNext(ctx, delayMs = s.warnIntervalMinutes.toLong() * 60_000L)
+        try {
+            if (inInstallGracePeriod(ctx)) { cancelAlarm(ctx); return }
+            val app = ctx.applicationContext as SmsForwarderApp
+            val s = kotlinx.coroutines.runBlocking { app.settings.current() }
+            if (s.warnIntervalMinutes <= 0) { cancelAlarm(ctx); return }
+            val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val since = sp.getLong(K_AMISS_SINCE, 0L)
+            if (since == 0L) return
+            val hoursAmiss = ((System.currentTimeMillis() - since) / (60 * 60_000L)).toInt()
+            val volume = volumeForHour(hoursAmiss)
+            if (s.warnSound) beep(ctx, volume)
+            if (s.warnFlashlight) flash(ctx)
+            if (s.warnFullscreen) showNotificationAndScreen(ctx)
+            sp.edit { putLong(K_LAST_PLAYED, System.currentTimeMillis()) }
+            scheduleNext(ctx, delayMs = s.warnIntervalMinutes.toLong() * 60_000L)
+        } catch (t: Throwable) {
+            com.smsforwarder.app.util.CrashLog.write(ctx, "WarningManager.playWarning", t)
+        }
     }
 
     /** 0h -> 0.20, scaling linearly to 1.0 at 12h, then 1.0. */
@@ -84,9 +107,12 @@ object WarningManager {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             val sp = SoundPool.Builder().setMaxStreams(1).setAudioAttributes(attrs).build()
-            // Fall back: use ringtone for a short play
+            // Try alarm tone first, fall back to notification, fall back to ringtone.
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            val rt = RingtoneManager.getRingtone(ctx, uri)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val rt = uri?.let { RingtoneManager.getRingtone(ctx, it) }
+            if (rt == null) { sp.release(); return }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 rt.audioAttributes = attrs
                 rt.volume = volume
@@ -95,7 +121,6 @@ object WarningManager {
                 rt.streamType = AudioManager.STREAM_ALARM
             }
             rt.play()
-            // Stop after ~3 seconds
             android.os.Handler(ctx.mainLooper).postDelayed({
                 try { rt.stop() } catch (_: Exception) {}
                 sp.release()

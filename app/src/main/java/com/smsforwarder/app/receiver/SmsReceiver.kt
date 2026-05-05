@@ -37,7 +37,8 @@ class SmsReceiver : BroadcastReceiver() {
                 pending?.finish(); return
             }
             val sender = msgs[0].displayOriginatingAddress ?: msgs[0].originatingAddress ?: "unknown"
-            val body = msgs.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
+            val rawBody = msgs.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
+            val body = stripRcsFallbackNonce(rawBody)
             val ts = msgs[0].timestampMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
 
             CoroutineScope(Dispatchers.IO).launch {
@@ -99,10 +100,31 @@ class SmsReceiver : BroadcastReceiver() {
         sendSms(ctx, to, msg)
     }
 
+    /**
+     * Some senders' messaging apps (Google Messages, Samsung Messages, etc.) append a short
+     * tracking nonce (literally an asterisk, slash, equals sign, then a few base64 chars) to
+     * outgoing SMS when the conversation thread was RCS-encrypted but had to fall back to
+     * plain SMS. The nonce lets a Google-Messages recipient re-link the SMS to the RCS
+     * thread. For our forwarding use case it's meaningless garbage, so strip it.
+     *
+     * Match: optional whitespace, the 3-char prefix, then 4-16 chars of base64 alphabet, at
+     * end of body.
+     */
+    private val rcsFallbackNonce = Regex("""\s*\*/=[A-Za-z0-9+/=]{4,16}\s*$""")
+    internal fun stripRcsFallbackNonce(body: String): String =
+        rcsFallbackNonce.replace(body, "")
+
     private fun sendSms(ctx: Context, to: String, msg: String) {
-        val sm = ctx.getSystemService(SmsManager::class.java)
-        val parts = sm.divideMessage(msg)
-        if (parts.size > 1) sm.sendMultipartTextMessage(to, null, parts, null, null)
-        else sm.sendTextMessage(to, null, msg, null, null)
+        try {
+            val sm = ctx.getSystemService(SmsManager::class.java) ?: return
+            val parts = try { sm.divideMessage(msg) } catch (_: Throwable) { null }
+            if (parts != null && parts.size > 1) {
+                sm.sendMultipartTextMessage(to, null, parts, null, null)
+            } else {
+                sm.sendTextMessage(to, null, msg, null, null)
+            }
+        } catch (t: Throwable) {
+            com.smsforwarder.app.util.CrashLog.write(ctx, "SmsReceiver.sendSms", t)
+        }
     }
 }

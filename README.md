@@ -64,6 +64,8 @@ and that's it. Settings save automatically as you type.
 - Per-attempt logging via real `sentIntent`/`deliveryIntent` callbacks: rows
   go `PENDING → SENT → DELIVERED` (or `FAILED` with the carrier error code).
 - Automatic retry queue with exponential backoff (up to 24 h, 6 attempts).
+- Strips the RCS-fallback tracking nonce that Google Messages and similar
+  apps append to downgraded SMS, so forwarded messages are clean.
 
 ### Reliability watchdog
 Runs every minute inside the foreground service and every 15 minutes via
@@ -89,13 +91,19 @@ covering all 18+ conditions; **Customize** expands a per-condition checklist.
 Sound, flashlight, and full-screen alert can be toggled independently. Repeat
 interval: *off / 15 / 30 / 60 (default) / 120 minutes*.
 
+Warnings are suppressed for the **first 5 minutes after install** so the user
+has time to walk through Setup and enter destinations without being alarmed at.
+
 ### Resilience
-- Foreground service with persistent notification, `START_STICKY`, restarts
-  itself on destroy.
+- Foreground service with persistent notification, `START_STICKY`.
 - Boot receiver auto-starts the service after reboot.
-- WorkManager periodic worker re-starts the service every 15 minutes.
-- Global uncaught-exception handler logs the crash and re-launches the
-  service.
+- WorkManager periodic worker re-starts the service every 15 minutes
+  (best-effort; respects Android 12+ background-start restrictions).
+- Global uncaught-exception handler captures every crash to a shareable
+  log file and tries to relaunch the foreground service.
+- All SMS/MMS receiver paths are wrapped in defensive try/catch — any
+  exception is recorded as a `FAILED` row in the in-app log so a non-technical
+  user can see what went wrong without needing logcat.
 
 ### Remote query (optional)
 Set a STATUS password in Settings to enable:
@@ -109,9 +117,11 @@ These messages are consumed and not forwarded.
 
 ### Observability
 - In-app log of every forward (PENDING / SENT / DELIVERED / FAILED / RETRY)
-  including SIM subscription ID. Retained forever; **Clear log** button in
-  Settings.
+  including SIM subscription ID and the underlying error message for failures.
+  Retained forever; **Clear log** button in Settings.
 - CSV export.
+- **Share crash log** button — bundles any captured uncaught exceptions into
+  a text file you can email/share for debugging.
 - Optional periodic summary SMS to all destinations
   (*off / 1 / 2 / 3 (default) / 4 weeks*; doubles as a proof-of-life signal).
 
@@ -180,6 +190,12 @@ The workflow auto-detects and signs with the keystore when present.
   deliverability. Use the periodic summary SMS as a proof-of-life signal.
 - **Senders on iMessage / WhatsApp / Signal etc.** bypass SMS entirely.
   Outside Android's control.
+- **OEM auto-start can't be programmatically verified.** Android exposes no
+  API for it; the Setup row deep-links to the right screen but you have to
+  flip the toggle yourself.
+- **Android 14+ full-screen warnings** silently degrade to heads-up
+  notifications unless `USE_FULL_SCREEN_INTENT` is user-granted (auto-granted
+  only for calling/clock apps). Sound and flashlight still fire.
 
 ---
 

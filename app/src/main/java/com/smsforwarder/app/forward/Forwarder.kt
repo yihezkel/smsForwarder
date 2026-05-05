@@ -44,16 +44,16 @@ object Forwarder {
         synchronized(this) {
             if (receiverRegistered) return
             val app = ctx.applicationContext
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                ContextCompat.RECEIVER_NOT_EXPORTED else 0
-            ContextCompat.registerReceiver(
-                app, ResultReceiver(),
-                IntentFilter().apply {
-                    addAction(ACTION_SENT)
-                    addAction(ACTION_DELIVERED)
-                },
-                flags
-            )
+            val filter = IntentFilter().apply {
+                addAction(ACTION_SENT)
+                addAction(ACTION_DELIVERED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.registerReceiver(ResultReceiver(), filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                app.registerReceiver(ResultReceiver(), filter)
+            }
             receiverRegistered = true
         }
     }
@@ -103,7 +103,10 @@ object Forwarder {
         )
         try {
             val sm = smsManagerForSub(ctx, subId)
-            val parts: ArrayList<String> = sm.divideMessage(message) ?: arrayListOf(message)
+                ?: throw IllegalStateException("SmsManager unavailable on this device")
+            val parts: ArrayList<String> = try {
+                sm.divideMessage(message) ?: arrayListOf(message)
+            } catch (_: Throwable) { arrayListOf(message) }
             val sentIntents = ArrayList<PendingIntent>(parts.size)
             val deliveredIntents = ArrayList<PendingIntent>(parts.size)
             for (i in parts.indices) {
@@ -171,17 +174,23 @@ object Forwarder {
     @Suppress("DEPRECATION")
     private fun defaultSmsSubId(ctx: Context): Int = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId()
+            val id = android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId()
+            if (id == android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID) -1 else id
         } else -1
     } catch (_: Throwable) { -1 }
 
     @Suppress("DEPRECATION")
-    private fun smsManagerForSub(ctx: Context, subId: Int): SmsManager =
-        if (subId >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            SmsManager.getSmsManagerForSubscriptionId(subId)
-        } else {
-            ctx.getSystemService(SmsManager::class.java)
+    private fun smsManagerForSub(ctx: Context, subId: Int): SmsManager? = try {
+        when {
+            subId >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 ->
+                SmsManager.getSmsManagerForSubscriptionId(subId)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                ctx.getSystemService(SmsManager::class.java)
+            else -> SmsManager.getDefault()
         }
+    } catch (_: Throwable) {
+        try { SmsManager.getDefault() } catch (_: Throwable) { null }
+    }
 
     private class ResultReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

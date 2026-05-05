@@ -7,6 +7,10 @@ import com.smsforwarder.app.service.ServiceController
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        ServiceController.start(context)
+        try {
+            ServiceController.start(context)
+        } catch (t: Throwable) {
+            com.smsforwarder.app.util.CrashLog.write(context, "BootReceiver", t)
+        }
     }
 }

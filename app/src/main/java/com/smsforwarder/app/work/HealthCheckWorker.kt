@@ -10,8 +10,8 @@ import com.smsforwarder.app.health.HealthChecker
 import com.smsforwarder.app.service.ServiceController
 
 class HealthCheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result {
-        ServiceController.start(applicationContext) // belt-and-suspenders restart
+    override suspend fun doWork(): Result = try {
+        ServiceController.start(applicationContext) // best-effort restart
         val app = applicationContext as SmsForwarderApp
         val r = HealthChecker.check(applicationContext)
         app.database.health().insert(
@@ -23,6 +23,9 @@ class HealthCheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 .filterForWarning(r.issues, s.disabledWarnings)
             com.smsforwarder.app.warning.WarningManager.update(applicationContext, effective.isEmpty())
         }
-        return Result.success()
+        Result.success()
+    } catch (t: Throwable) {
+        com.smsforwarder.app.util.CrashLog.write(applicationContext, "HealthCheckWorker", t)
+        Result.success() // never .retry() — would consume battery; next periodic run is in 15min anyway
     }
 }
