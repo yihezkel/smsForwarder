@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
 import android.provider.Telephony
-import android.telephony.SmsManager
 import com.smsforwarder.app.SmsForwarderApp
 import com.smsforwarder.app.forward.Forwarder
 import com.smsforwarder.app.health.HealthChecker
@@ -72,14 +71,36 @@ class SmsReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handleStatusCommand(ctx: Context, body: String, pw: String, replyTo: String): Boolean {
+        val app = ctx.applicationContext as SmsForwarderApp
         val parts = body.split(' ', limit = 2)
         if (parts.size < 2) return false
         val cmd = parts[0].uppercase()
-        if (parts[1].trim() != pw) return false
+        if (cmd != "STATUS" && cmd != "PING") return false
+        // Log that we recognized a command (regardless of whether the password matches).
+        // Gives the user visibility in the Log tab.
+        if (parts[1].trim() != pw) {
+            app.database.forwardLog().insert(
+                com.smsforwarder.app.data.ForwardLogEntry(
+                    timestamp = System.currentTimeMillis(),
+                    sender = replyTo, body = "Received $cmd command",
+                    destination = "(self)", kind = "CMD",
+                    status = "FAILED", error = "wrong password"
+                )
+            )
+            // Still consume it (don't forward) — we don't want to leak STATUS/PING attempts
+            // to destinations.
+            return true
+        }
+        app.database.forwardLog().insert(
+            com.smsforwarder.app.data.ForwardLogEntry(
+                timestamp = System.currentTimeMillis(),
+                sender = replyTo, body = "Received $cmd command",
+                destination = "(self)", kind = "CMD", status = "SENT"
+            )
+        )
         when (cmd) {
             "STATUS" -> sendStatus(ctx, replyTo)
-            "PING" -> sendSms(ctx, replyTo, "PONG")
-            else -> return false
+            "PING" -> sendReply(ctx, replyTo, "PONG")
         }
         return true
     }
@@ -97,7 +118,25 @@ class SmsReceiver : BroadcastReceiver() {
             append("Last 24h: sent=").append(sentDay).append(" failed=").append(failedDay).append('\n')
             append("Health: ").append(if (health.ok) "OK" else "AMISS\n" + health.issues.joinToString(","))
         }
-        sendSms(ctx, to, msg)
+        sendReply(ctx, to, msg)
+    }
+
+    /**
+     * Send a reply through the regular Forwarder pipeline so it gets logged with the
+     * standard PENDING -> SENT -> DELIVERED tracking and the user can see in the Log tab
+     * whether the carrier accepted/delivered it.
+     */
+    private suspend fun sendReply(ctx: Context, to: String, msg: String) {
+        com.smsforwarder.app.forward.Forwarder.sendOnce(
+            ctx = ctx,
+            dest = to,
+            message = msg,
+            origSender = "(self)",
+            origBody = msg,
+            ts = System.currentTimeMillis(),
+            kind = "CMD-REPLY",
+            attempts = 0
+        )
     }
 
     /**
@@ -113,18 +152,4 @@ class SmsReceiver : BroadcastReceiver() {
     private val rcsFallbackNonce = Regex("""\s*\*/=[A-Za-z0-9+/=]{4,16}\s*$""")
     internal fun stripRcsFallbackNonce(body: String): String =
         rcsFallbackNonce.replace(body, "")
-
-    private fun sendSms(ctx: Context, to: String, msg: String) {
-        try {
-            val sm = ctx.getSystemService(SmsManager::class.java) ?: return
-            val parts = try { sm.divideMessage(msg) } catch (_: Throwable) { null }
-            if (parts != null && parts.size > 1) {
-                sm.sendMultipartTextMessage(to, null, parts, null, null)
-            } else {
-                sm.sendTextMessage(to, null, msg, null, null)
-            }
-        } catch (t: Throwable) {
-            com.smsforwarder.app.util.CrashLog.write(ctx, "SmsReceiver.sendSms", t)
-        }
-    }
 }
