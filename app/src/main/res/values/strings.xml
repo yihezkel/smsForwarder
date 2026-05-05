@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SMS Forwarder</string>
+    <string name="channel_service_name">Forwarder service</string>
+    <string name="channel_service_desc">Persistent notification while forwarding is active.</string>
+    <string name="channel_warning_name">Warning alerts</string>
+    <string name="channel_warning_desc">Hourly warnings when the forwarder is not fully operational.</string>
+    <string name="notif_service_title">SMS Forwarder running</string>
+    <string name="notif_service_text">Watching for incoming SMS</string>
+    <string name="warning_title">SMS Forwarder NOT WORKING</string>
+</resources>

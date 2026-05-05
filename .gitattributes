@@ -1,0 +1,12 @@
+* text=auto eol=lf
+
+# Force LF for shell scripts and the gradle wrapper, even on Windows.
+*.sh         text eol=lf
+gradlew      text eol=lf
+
+# Treat the wrapper jar and APKs as binary.
+*.jar        binary
+*.apk        binary
+*.png        binary
+*.jpg        binary
+*.webp       binary
